@@ -1,0 +1,63 @@
+name: Daily EPG build
+
+on:
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+
+# No permissions by default; each job asks for what it needs.
+permissions: {}
+
+# Never run two deployments at once, and let a running one finish.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # Runs third-party code (the grabber and its npm packages): read access only.
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check out the EPG grabber
+        uses: actions/checkout@v7
+        with:
+          repository: iptv-org/epg
+          path: grabber
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Install the grabber
+        working-directory: grabber
+        run: npm ci --no-audit --no-fund
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
+      - name: Build playlist and guide
+        run: python scripts/build.py --grabber grabber
+      - name: Upload site
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: public
+
+  deploy:
+    needs: build
+    permissions:
+      pages: write
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

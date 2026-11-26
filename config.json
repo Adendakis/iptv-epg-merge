@@ -1,0 +1,40 @@
+{
+  "m3u_url": "https://iptv-org.github.io/iptv/index.m3u",
+  "pages_base_url": "",
+  "guide_days": 2,
+  "past_hours_keep": 6,
+  "desc_max_chars": 300,
+  "country_filter": [],
+  "max_public_mb": 900,
+
+  "grab_languages": ["en", "de", "fr", "ar"],
+  "grab_skip_sites": [],
+  "grab_rounds": 3,
+  "grab_batch_size": 50,
+  "grab_workers": 8,
+  "grab_connections": 4,
+  "grab_request_timeout_ms": 15000,
+  "grab_batch_timeout_seconds": 600,
+  "grab_budget_minutes": 120,
+
+  "epg_urls": [
+    "https://epgshare01.online/epgshare01/epg_ripper_DE1.xml.gz",
+    "https://epgshare01.online/epgshare01/epg_ripper_AT1.xml.gz",
+    "https://epgshare01.online/epgshare01/epg_ripper_CH1.xml.gz",
+    "https://epgshare01.online/epgshare01/epg_ripper_FR1.xml.gz",
+    "https://epgshare01.online/epgshare01/epg_ripper_UK1.xml.gz",
+    "https://epgshare01.online/epgshare01/epg_ripper_ES1.xml.gz",
+    "https://epgshare01.online/epgshare01/epg_ripper_IT1.xml.gz",
+    "https://epgshare01.online/epgshare01/epg_ripper_US2.xml.gz",
+    "https://epgshare01.online/epgshare01/epg_ripper_AE1.xml.gz",
+    "https://epgshare01.online/epgshare01/epg_ripper_ALJAZEERA1.xml.gz",
+    "https://epgshare01.online/epgshare01/epg_ripper_IN1.xml.gz",
+    "https://epgshare01.online/epgshare01/epg_ripper_IN4.xml.gz"
+  ],
+  "channels_db_url": "https://iptv-org.github.io/api/channels.json",
+  "channel_map": {
+    "AlJazeera.qa@Arabic": "AlJazeera.Arabic.net",
+    "AlJazeera.qa@English": "AlJazeera.English.net",
+    "AlJazeera.qa@EnglishHD": "AlJazeera.English.net"
+  }
+}

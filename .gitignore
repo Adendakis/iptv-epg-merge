@@ -1,0 +1,21 @@
+# Generated build output
+public/
+public.tmp/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local temp files and tool settings
+*.tmp
+*.log
+.cache/
+.claude/
+
+# Private planning notes: the repository is public
+ideas/
+
+# Local checkout of iptv-org/epg
+grabber/
