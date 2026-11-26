@@ -96,16 +96,36 @@ class Cleanup(unittest.TestCase):
                              self.programme(100, 200)])
         self.assertEqual([(p.start, p.stop) for p in result], [(0, 100), (100, 200)])
 
-    def test_placeholder_titles_are_ignored(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "g.xml"
-            path.write_text(
-                '<tv><programme start="20260101000000" stop="20260101010000" channel="a">'
-                "<title>جدول البرامج غير متاح</title></programme>"
-                '<programme start="20260101010000" stop="20260101020000" channel="a">'
-                "<title>News</title></programme></tv>", encoding="utf-8")
-            found = build.parse_xmltv(path, lambda c: True, (0, 2**40), 300)
-        self.assertEqual([p.title for p in found["a"]], ["News"])
+    def listing(self, *titles, names=("a1",)):
+        programmes = [self.programme(i, i + 1, t) for i, t in enumerate(titles)]
+        return [p.title for p in build.real_listing(programmes, set(names))]
+
+    def test_single_placeholders_are_dropped(self):
+        self.assertEqual(self.listing("جدول البرامج غير متاح", "News", "Film"), ["News", "Film"])
+
+    def test_mostly_placeholder_listing_is_rejected(self):
+        uhd = "Aktuell keine UHD-Sendung im Programm"
+        self.assertEqual(self.listing(uhd, uhd, "GZSZ"), [])
+
+    def test_channel_name_filler_is_rejected_but_real_loops_stay(self):
+        entry = build.Entry([], "A1TV.at@SD", "A1 TV (1080p) [Geo-blocked]", "", "")
+        names = build.own_names(entry.tvg_id, entry)
+        self.assertEqual(self.listing("A1 TV", "A1 TV", names=names), [])
+        self.assertEqual(self.listing("Programación A1 TV", names=names), [])
+        self.assertEqual(self.listing("Mr Bean", "Mr Bean", names=names), ["Mr Bean", "Mr Bean"])
+
+    def test_variants_share_the_best_listing(self):
+        rich = [self.programme(0, 1, "a"), self.programme(1, 2, "b")]
+        poor = [self.programme(0, 1, "x")]
+        ids = ["X.it@SD", "X.it@HD", "X.it@FHD", "X.it@English", "X.it@UHD"]
+        result = build.unify_variants(
+            {"X.it@SD": (1, "poor.com", poor), "X.it@HD": (1, "rich.com", rich)}, ids)
+        self.assertEqual({t: s[1] for t, s in result.items()},
+                         dict.fromkeys(ids[:3], "rich.com"))
+
+    def test_uhd_is_its_own_channel(self):
+        self.assertNotEqual(build.schedule_key("RTL.de@UHD"), build.schedule_key("RTL.de@HD"))
+        self.assertEqual(build.Matcher(["RTL.de@SD"]).candidates("RTL.UHD.de"), [])
 
 
 class NodeRunner(unittest.TestCase):
@@ -233,7 +253,8 @@ class EndToEnd(unittest.TestCase):
         self.assertTrue((self.out / "keep.txt").exists())
 
     def test_grabber_data_beats_the_fallback_feed(self):
-        programme = build.Programme(0, 60, "de", "from grabber", "", "", "", "", "")
+        now = int(time.time())
+        programme = build.Programme(now, now + 60, "de", "from grabber", "", "", "", "", "")
         grabbed = {"DasErste.de@SD": ("a.com", [programme])}
         with mock.patch.object(build, "run_grabber", return_value=(grabbed, [], 1)):
             stats = build.build(self.config("good.xml.gz"), self.out, self.tmp)

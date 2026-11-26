@@ -2,7 +2,7 @@
   "m3u_url": "https://iptv-org.github.io/iptv/index.m3u",
   "pages_base_url": "",
   "guide_days": 2,
-  "past_hours_keep": 6,
+  "past_hours_keep": 2,
   "desc_max_chars": 300,
   "country_filter": [],
   "max_public_mb": 900,

@@ -48,7 +48,7 @@ DEFAULTS = {
     "m3u_url": "https://iptv-org.github.io/iptv/index.m3u",
     "pages_base_url": "",
     "guide_days": 2,
-    "past_hours_keep": 6,
+    "past_hours_keep": 2,
     "desc_max_chars": 300,
     "country_filter": [],
     "max_public_mb": 900,
@@ -231,7 +231,9 @@ REGIONAL_GUIDES = {
            "mr", "om", "ps", "qa", "sa", "sd", "so", "sy", "tn", "ye"),
 }
 
-QUALITY_TOKENS = {"hd", "sd", "fhd", "uhd", "4k", "720p", "1080p"}
+# Picture-quality tags that do not change the schedule. UHD and 4K are not among
+# them: such channels often broadcast their own programme.
+QUALITY_TOKENS = {"hd", "sd", "fhd", "720p", "1080p"}
 # Words naming a regional edition, which has its own schedule.
 EDITION_RE = re.compile(r"CEE|MENA|EMEA|Africa|Asia(?!n)|Europe|LatinAmerica|MiddleEast|Nordic|Adria|Balkan")
 CAMEL_RE = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
@@ -265,7 +267,7 @@ def split_tvg_id(tvg_id: str) -> tuple[str, str, str]:
     base, _, variant = tvg_id.partition("@")
     match = re.match(r"^(.*)\.([a-z]{2})$", base, re.I)
     name, cc = (match.group(1), match.group(2).lower()) if match else (base, "")
-    variant = re.sub(r"(?:UHD|FHD|HD|SD|4K|720p|1080p)$", "", variant)
+    variant = re.sub(r"(?:FHD|(?<!U)HD|SD|720p|1080p)$", "", variant)
     folded = variant.casefold()
     if folded == cc or folded in ("east", "main") or folded in HOME_FEEDS.get(cc, ()):
         variant = ""
@@ -369,10 +371,13 @@ class Programme(NamedTuple):
 
 
 XMLTV_TIME_RE = re.compile(r"^\s*(\d{12}(?:\d{2})?)\s*(?:([+-])(\d{2}):?(\d{2}))?")
-# Titles that only say there is no listing. Dropping them lets another source fill the channel.
+# Titles that only say there is no listing.
 PLACEHOLDER_RE = re.compile(
     r"unknown|no data|no information( available)?|to be announced|tv guide is not available|"
+    r"no programme available now\..*|programa a determinar|(aktuell )?keine uhd-sendung.*|"
     r"جدول البرامج غير متاح", re.IGNORECASE)
+# "Programación X TV" on channel "X TV" says no more than the channel name.
+FILLER_PREFIX_RE = re.compile(r"^(programación|programação|programming)\s+", re.IGNORECASE)
 
 
 def parse_xmltv_time(value: str | None) -> int | None:
@@ -429,9 +434,7 @@ def parse_xmltv(path: Path, wants: Callable[[str], object], window: tuple[int, i
                     stop = parse_xmltv_time(elem.get("stop"))
                     if (start is not None and stop is not None and stop > start
                             and stop > earliest and start < latest):
-                        programme = _read_programme(elem, start, stop, desc_max)
-                        if not PLACEHOLDER_RE.fullmatch(programme.title):
-                            found.setdefault(channel, []).append(programme)
+                        found.setdefault(channel, []).append(_read_programme(elem, start, stop, desc_max))
             root.clear()  # release processed elements to keep memory flat
     return found
 
@@ -452,6 +455,46 @@ def _read_programme(elem: ET.Element, start: int, stop: int, desc_max: int) -> P
     )
 
 
+def own_names(tvg_id: str, entry: Entry) -> set[str]:
+    """Keys under which a programme title is just the channel naming itself."""
+    shown = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", entry.name)  # drops "(1080p)", "[Geo-blocked]"
+    return {name_key(shown), name_key(split_tvg_id(tvg_id)[0])} - {""}
+
+
+def real_listing(programmes: list[Programme], names: set[str]) -> list[Programme]:
+    """The programmes that carry information; empty if the listing is only filler.
+
+    A listing that is mostly "no programme" text is rejected as a whole: it is
+    usually the wrong channel (an UHD channel filed under the HD one), and
+    rejecting it lets another source fill the channel. A single repeated title is
+    kept unless it is the channel's name, because round-the-clock loops are real.
+    """
+    real = [p for p in programmes if not PLACEHOLDER_RE.fullmatch(p.title)]
+    if len(real) * 2 < len(programmes):
+        return []
+    titles = {p.title for p in real}
+    if len(titles) == 1 and name_key(FILLER_PREFIX_RE.sub("", titles.pop())) in names:
+        return []
+    return real
+
+
+def unify_variants(chosen: dict[str, tuple[int, str, list[Programme]]],
+                   tvg_ids: Iterable[str]) -> dict[str, tuple[int, str, list[Programme]]]:
+    """Give ids with the same schedule_key (X@SD, X@HD) one shared listing.
+
+    chosen maps tvg_id -> (priority, source label, programmes). The lowest
+    priority wins, then the listing with the most different titles.
+    """
+    best: dict[tuple, tuple[tuple, tuple]] = {}
+    for tvg_id, source in chosen.items():
+        priority, _, items = source
+        rank = (priority, -len({p.title for p in items}), -len(items), tvg_id)
+        key = schedule_key(tvg_id)
+        if key not in best or rank < best[key][0]:
+            best[key] = (rank, source)
+    return {t: best[key][1] for t in tvg_ids if (key := schedule_key(t)) in best}
+
+
 def tidy(programmes: list[Programme]) -> list[Programme]:
     """Sort by start, drop duplicate start times and cut overlaps at the next start."""
     unique: dict[int, Programme] = {}
@@ -468,8 +511,9 @@ def tidy(programmes: list[Programme]) -> list[Programme]:
 # Guide sources
 # --------------------------------------------------------------------------
 
-def run_grabber(cfg: dict, grabber_dir: Path, tvg_ids: Iterable[str],
-                window: tuple[int, int]) -> tuple[dict, list[grab.SiteResult], int]:
+def run_grabber(cfg: dict, grabber_dir: Path, tvg_ids: Iterable[str], window: tuple[int, int],
+                listing: Callable[[str, list[Programme]], list[Programme]],
+                ) -> tuple[dict, list[grab.SiteResult], int]:
     """({tvg_id: (site, programmes)}, per-site results, channels the grabber knows)."""
     if not (grabber_dir / "scripts" / "commands" / "epg" / "grab.ts").is_file():
         raise BuildError(f"{grabber_dir} is not a checkout of iptv-org/epg")
@@ -478,7 +522,9 @@ def run_grabber(cfg: dict, grabber_dir: Path, tvg_ids: Iterable[str],
     deadline = time.monotonic() + cfg["grab_budget_minutes"] * 60
 
     def parse(path: Path, wanted: set[str]) -> dict:
-        return parse_xmltv(path, wanted.__contains__, window, cfg["desc_max_chars"])
+        found = parse_xmltv(path, wanted.__contains__, window, cfg["desc_max_chars"])
+        # Filler-only listings count as "no data", so the channel is retried elsewhere.
+        return {t: real for t, items in found.items() if (real := listing(t, items))}
 
     def languages_for(tvg_id: str) -> list[str]:
         own = grab.COUNTRY_LANGUAGES.get(split_tvg_id(tvg_id)[1])
@@ -534,16 +580,20 @@ def collect_feeds(urls: list[str], matcher: Matcher, window: tuple[int, int], de
     return merged, results
 
 
-def select_sources(matcher: Matcher,
-                   programmes: dict[str, list[Programme]]) -> dict[str, tuple[str, int]]:
-    """tvg_id -> (epg_id, tier): best tier first, then the most programmes."""
-    best: dict[str, tuple[int, int, str]] = {}
+def select_sources(matcher: Matcher, programmes: dict[str, list[Programme]],
+                   listing: Callable[[str, list[Programme]], list[Programme]],
+                   ) -> dict[str, tuple[str, int, list[Programme]]]:
+    """tvg_id -> (epg_id, tier, programmes): best tier first, then the most programmes."""
+    best: dict[str, tuple[tuple, list[Programme]]] = {}
     for epg_id, items in programmes.items():
         for tvg_id, tier in matcher.candidates(epg_id):
-            rank = (tier, -len(items), epg_id)
-            if tvg_id not in best or rank < best[tvg_id]:
-                best[tvg_id] = rank
-    return {tvg_id: (rank[2], rank[0]) for tvg_id, rank in best.items()}
+            real = listing(tvg_id, items)
+            if not real:
+                continue
+            rank = (tier, -len(real), epg_id)
+            if tvg_id not in best or rank < best[tvg_id][0]:
+                best[tvg_id] = (rank, real)
+    return {tvg_id: (rank[2], rank[0], real) for tvg_id, (rank, real) in best.items()}
 
 
 # --------------------------------------------------------------------------
@@ -693,12 +743,16 @@ def build(cfg: dict, output: Path, grabber_dir: Path | None = None) -> dict:
                 by_id.setdefault(entry.tvg_id, entry)
         log.info("playlist: %d entries, %d unique tvg-ids", len(entries), len(by_id))
 
+        def listing(tvg_id: str, items: list[Programme]) -> list[Programme]:
+            return real_listing(items, own_names(tvg_id, by_id[tvg_id]))
+
         # 1. grabber
         grabbed: dict = {}
         sites: list[grab.SiteResult] = []
         listed = 0
         if grabber_dir:
-            grabbed, sites, listed = run_grabber(cfg, grabber_dir.resolve(), by_id, window)
+            grabbed, sites, listed = run_grabber(
+                cfg, grabber_dir.resolve(), by_id, window, listing)
             if not grabbed:
                 log.error("the grabber returned no data at all")
                 if os.environ.get("GITHUB_ACTIONS"):
@@ -715,18 +769,24 @@ def build(cfg: dict, output: Path, grabber_dir: Path | None = None) -> dict:
             programmes, feeds = collect_feeds(
                 cfg["epg_urls"], matcher, window, cfg["desc_max_chars"], workdir)
 
-    # A manual mapping beats the grabber; the grabber beats automatic name matching.
-    chosen: dict[str, tuple[str, list[Programme]]] = {
-        tvg_id: (site, items) for tvg_id, (site, items) in grabbed.items()}
-    from_feeds = 0
-    for tvg_id, (epg_id, tier) in select_sources(matcher, programmes).items():
+    # Priority: manual mapping (0), grabber (1), automatic name matching (2 + tier).
+    chosen: dict[str, tuple[int, str, list[Programme]]] = {
+        tvg_id: (1, site, items) for tvg_id, (site, items) in grabbed.items()}
+    for tvg_id, (epg_id, tier, items) in select_sources(matcher, programmes, listing).items():
         if tier == TIER_MANUAL or tvg_id not in chosen:
-            from_feeds += 1
-            chosen[tvg_id] = (f"epgshare01 {epg_id} ({TIER_LABELS[tier]})", programmes[epg_id])
-    if not chosen:
-        raise BuildError("no playlist channel got any programme from any source")
+            priority = 0 if tier == TIER_MANUAL else 2 + tier
+            chosen[tvg_id] = (priority, f"epgshare01 {epg_id} ({TIER_LABELS[tier]})", items)
+    chosen = unify_variants(chosen, by_id)
 
-    channels = [(tvg_id, by_id[tvg_id], tidy(chosen[tvg_id][1])) for tvg_id in sorted(chosen)]
+    channels = []
+    for tvg_id in sorted(chosen):
+        # Cutting overlaps can end a programme before the window starts: filter again.
+        items = [p for p in tidy(chosen[tvg_id][2]) if p.stop > window[0]]
+        if items:
+            channels.append((tvg_id, by_id[tvg_id], items))
+    if not channels:
+        raise BuildError("no playlist channel got any programme from any source")
+    from_feeds = sum(chosen[tvg_id][0] != 1 for tvg_id, _, _ in channels)
 
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(parents=True)
@@ -746,7 +806,7 @@ def build(cfg: dict, output: Path, grabber_dir: Path | None = None) -> dict:
         "Guide covers until": datetime.fromtimestamp(window[1], timezone.utc).strftime(
             "%Y-%m-%d %H:%M UTC"),
     }
-    rows = sorted(((entry.name, tvg_id, chosen[tvg_id][0], len(items))
+    rows = sorted(((entry.name, tvg_id, chosen[tvg_id][1], len(items))
                    for tvg_id, entry, items in channels), key=lambda r: r[0].casefold())
     (staging / "index.html").write_text(
         render_index(base_url, now.strftime("%Y-%m-%d %H:%M UTC"), stats, sites, feeds, rows),
