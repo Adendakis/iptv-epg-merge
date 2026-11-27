@@ -2,7 +2,8 @@ name: Daily EPG build
 
 on:
   schedule:
-    - cron: "0 4 * * *"
+    # Not on the hour: GitHub delays or drops many scheduled runs queued then.
+    - cron: "17 4 * * *"
   workflow_dispatch:
 
 # No permissions by default; each job asks for what it needs.

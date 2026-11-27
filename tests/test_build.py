@@ -107,12 +107,19 @@ class Cleanup(unittest.TestCase):
         uhd = "Aktuell keine UHD-Sendung im Programm"
         self.assertEqual(self.listing(uhd, uhd, "GZSZ"), [])
 
-    def test_channel_name_filler_is_rejected_but_real_loops_stay(self):
+    def test_channel_name_filler_is_rejected(self):
         entry = build.Entry([], "A1TV.at@SD", "A1 TV (1080p) [Geo-blocked]", "", "")
         names = build.own_names(entry.tvg_id, entry)
-        self.assertEqual(self.listing("A1 TV", "A1 TV", names=names), [])
+        self.assertEqual(self.listing("A1 TV", names=names), [])
         self.assertEqual(self.listing("Programación A1 TV", names=names), [])
-        self.assertEqual(self.listing("Mr Bean", "Mr Bean", names=names), ["Mr Bean", "Mr Bean"])
+        self.assertEqual(self.listing("Mr Bean", names=names), ["Mr Bean"])
+
+    def test_same_entry_in_every_slot_is_rejected(self):
+        self.assertEqual(self.listing("Watania", "Watania", "Watania"), [])
+        slots = [self.programme(0, 1)._replace(episode="1"), self.programme(1, 2)._replace(episode="2")]
+        self.assertEqual(build.real_listing(slots, set()), [])
+        episodes = [p._replace(desc=f"episode {p.start}") for p in slots]
+        self.assertEqual(build.real_listing(episodes, set()), episodes)
 
     def test_variants_share_the_best_listing(self):
         rich = [self.programme(0, 1, "a"), self.programme(1, 2, "b")]
@@ -251,6 +258,12 @@ class EndToEnd(unittest.TestCase):
         with self.assertRaises(build.BuildError):
             build.build(self.config("good.xml.gz"), self.out)
         self.assertTrue((self.out / "keep.txt").exists())
+
+    def test_uhd_notice_rejects_the_listing_of_a_normal_channel(self):
+        shows = ((-1, 1, "Film"), (1, 2, "Show"), (2, 3, "Aktuell keine UHD-Sendung im Programm"))
+        (self.tmp / "uhd.xml.gz").write_bytes(gzip.compress(xmltv("Das.Erste.de", *shows).encode()))
+        with self.assertRaises(build.BuildError):  # the only listing, so nothing is left
+            build.build(self.config("uhd.xml.gz"), self.out)
 
     def test_grabber_data_beats_the_fallback_feed(self):
         now = int(time.time())

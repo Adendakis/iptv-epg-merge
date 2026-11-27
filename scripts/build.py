@@ -376,6 +376,9 @@ PLACEHOLDER_RE = re.compile(
     r"unknown|no data|no information( available)?|to be announced|tv guide is not available|"
     r"no programme available now\..*|programa a determinar|(aktuell )?keine uhd-sendung.*|"
     r"جدول البرامج غير متاح", re.IGNORECASE)
+# Only a UHD channel's listing says this; on any other channel the listing is the wrong one.
+UHD_NOTICE_RE = re.compile(r"(aktuell )?keine uhd-sendung.*", re.IGNORECASE)
+UHD_ID_RE = re.compile(r"UHD|4K", re.IGNORECASE)
 # "Programación X TV" on channel "X TV" says no more than the channel name.
 FILLER_PREFIX_RE = re.compile(r"^(programación|programação|programming)\s+", re.IGNORECASE)
 
@@ -465,12 +468,15 @@ def real_listing(programmes: list[Programme], names: set[str]) -> list[Programme
     """The programmes that carry information; empty if the listing is only filler.
 
     A listing that is mostly "no programme" text is rejected as a whole: it is
-    usually the wrong channel (an UHD channel filed under the HD one), and
-    rejecting it lets another source fill the channel. A single repeated title is
-    kept unless it is the channel's name, because round-the-clock loops are real.
+    usually the wrong channel, and rejecting it lets another source fill the
+    channel. So is a listing whose every slot reads the same (title, sub-title
+    and description; episode numbers are often just timestamps), and one whose
+    only title is the channel's name.
     """
     real = [p for p in programmes if not PLACEHOLDER_RE.fullmatch(p.title)]
     if len(real) * 2 < len(programmes):
+        return []
+    if len({p.start for p in real}) > 1 and len({(p.title, p.sub_title, p.desc) for p in real}) == 1:
         return []
     titles = {p.title for p in real}
     if len(titles) == 1 and name_key(FILLER_PREFIX_RE.sub("", titles.pop())) in names:
@@ -744,6 +750,9 @@ def build(cfg: dict, output: Path, grabber_dir: Path | None = None) -> dict:
         log.info("playlist: %d entries, %d unique tvg-ids", len(entries), len(by_id))
 
         def listing(tvg_id: str, items: list[Programme]) -> list[Programme]:
+            # An UHD listing with enough real shows would otherwise pass as the normal channel's.
+            if not UHD_ID_RE.search(tvg_id) and any(UHD_NOTICE_RE.fullmatch(p.title) for p in items):
+                return []
             return real_listing(items, own_names(tvg_id, by_id[tvg_id]))
 
         # 1. grabber
