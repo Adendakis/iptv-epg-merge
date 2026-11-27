@@ -234,13 +234,16 @@ class EndToEnd(unittest.TestCase):
                                         "missing.xml.gz", "good.xml.gz"), self.out)
         self.assertEqual(stats["Channels with guide data"], 1)
         self.assertEqual(sorted(f.name for f in self.out.iterdir()),
-                         ["guide.xml.gz", "index.html", "playlist.m3u"])
+                         ["guide.xml.gz", "index.html", "playlist.m3u", "status.html"])
         guide = ET.fromstring(gzip.decompress((self.out / "guide.xml.gz").read_bytes()))
         self.assertEqual(guide.find("channel").get("id"), "DasErste.de@SD")
         programmes = guide.findall("programme")
         self.assertEqual([p.findtext("title") for p in programmes], ["now & <x>"])
         self.assertEqual(programmes[0].get("channel"), "DasErste.de@SD")
         self.assertLessEqual(len(programmes[0].findtext("desc")), 300)
+        start_page = (self.out / "index.html").read_text(encoding="utf-8")
+        self.assertIn("https://u.github.io/r/guide.xml.gz", start_page)
+        self.assertNotIn("playlist.m3u", start_page)  # only the guide is advertised
 
     def test_failures_keep_the_previous_output(self):
         build.build(self.config("good.xml.gz"), self.out)

@@ -4,7 +4,8 @@
 Outputs, under public/:
     playlist.m3u    source playlist with the guide URL in its #EXTM3U header
     guide.xml.gz    one XMLTV guide: only playlist channels, ids equal to tvg-id
-    index.html      build status page
+    index.html      start page for users
+    status.html     build status page
 
 Guide data comes from two places:
   1. the iptv-org/epg grabber (--grabber DIR), which knows the playlist's ids;
@@ -16,7 +17,6 @@ from __future__ import annotations
 
 import argparse
 import gzip
-import html
 import json
 import logging
 import os
@@ -37,6 +37,7 @@ from typing import Callable, Iterable, NamedTuple
 from xml.sax.saxutils import escape, quoteattr
 
 import grab
+import pages
 
 log = logging.getLogger("build")
 
@@ -99,6 +100,12 @@ def resolve_base_url(cfg: dict) -> str:
         log.warning("no Pages URL configured; using %s", LOCAL_BASE_URL)
         url = LOCAL_BASE_URL
     return url.rstrip("/")
+
+
+def repository_url() -> str:
+    """The GitHub repository being built, for the links on the start page."""
+    name = os.environ.get("GITHUB_REPOSITORY", "")
+    return f"https://github.com/{name}" if "/" in name else ""
 
 
 def time_window(now: datetime, past_hours: float, guide_days: int) -> tuple[int, int]:
@@ -648,63 +655,6 @@ def write_guide(path: Path, channels: list[tuple[str, Entry, list[Programme]]]) 
         out.write(b"</tv>\n")
 
 
-def _table(headings: Iterable[str], rows: Iterable[Iterable[object]], body_id: str = "") -> str:
-    head = "".join(f"<th>{html.escape(h)}</th>" for h in headings)
-    body = "\n".join(
-        "<tr>" + "".join(f"<td>{html.escape(str(cell))}</td>" for cell in row) + "</tr>" for row in rows)
-    ident = f' id="{body_id}"' if body_id else ""
-    return f"<table><thead><tr>{head}</tr></thead><tbody{ident}>\n{body}\n</tbody></table>"
-
-
-def render_index(base_url: str, built: str, stats: dict, sites: list[grab.SiteResult],
-                 feeds: list[FeedResult], channel_rows: list[tuple]) -> str:
-    e = html.escape
-    summary = "".join(f"<li>{e(k)}: <b>{e(str(v))}</b></li>" for k, v in stats.items())
-    site_table = _table(("Site", "Asked", "Got data", "Last error"),
-                        [(s.site, s.asked, s.got, s.error) for s in sites])
-    feed_table = _table(("Fallback feed", "Status", "Candidates", "Error"),
-                        [(f.name, "ok" if f.ok else "FAILED", f.channels, f.error) for f in feeds])
-    channel_table = _table(("Channel", "tvg-id", "Source", "Programmes"), channel_rows, "rows")
-    return f"""<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>IPTV EPG build status</title>
-<style>
-:root{{color-scheme:light dark}}
-body{{font:15px/1.5 system-ui,sans-serif;max-width:70rem;margin:auto;padding:1rem}}
-table{{border-collapse:collapse;width:100%;margin-bottom:1.5rem}}
-td,th{{border-bottom:1px solid #8884;padding:.25rem .5rem;text-align:left;overflow-wrap:anywhere}}
-input{{font:inherit;padding:.4rem;width:100%;box-sizing:border-box;margin-bottom:.5rem}}
-code{{overflow-wrap:anywhere}}
-</style>
-</head>
-<body>
-<h1>IPTV EPG build status</h1>
-<p>Built {e(built)}</p>
-<p>Playlist: <a href="playlist.m3u"><code>{e(base_url)}/playlist.m3u</code></a><br>
-Guide: <a href="guide.xml.gz"><code>{e(base_url)}/guide.xml.gz</code></a></p>
-<ul>{summary}</ul>
-<h2>Grabber sites</h2>
-{site_table}
-<h2>Fallback feeds</h2>
-{feed_table}
-<h2>Channels with guide data</h2>
-<input id="q" type="search" placeholder="Filter channels" aria-label="Filter channels">
-{channel_table}
-<script>
-const rows=[...document.getElementById("rows").rows];
-document.getElementById("q").addEventListener("input",ev=>{{
-  const q=ev.target.value.toLowerCase();
-  for(const r of rows) r.hidden=!r.textContent.toLowerCase().includes(q);
-}});
-</script>
-</body>
-</html>
-"""
-
-
 def directory_size(path: Path) -> int:
     return sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
 
@@ -817,9 +767,13 @@ def build(cfg: dict, output: Path, grabber_dir: Path | None = None) -> dict:
     }
     rows = sorted(((entry.name, tvg_id, chosen[tvg_id][1], len(items))
                    for tvg_id, entry, items in channels), key=lambda r: r[0].casefold())
-    (staging / "index.html").write_text(
-        render_index(base_url, now.strftime("%Y-%m-%d %H:%M UTC"), stats, sites, feeds, rows),
-        encoding="utf-8", newline="\n")
+    built = now.strftime("%Y-%m-%d %H:%M UTC")
+    landing = pages.render_landing(
+        base_url, repository_url(), built, stats["Guide covers until"], len(channels), len(entries),
+        stats["Programmes"], (staging / "guide.xml.gz").stat().st_size / 1e6)
+    for name, page in (("index.html", landing),
+                       ("status.html", pages.render_status(built, stats, sites, feeds, rows))):
+        (staging / name).write_text(page, encoding="utf-8", newline="\n")
 
     size_mb = directory_size(staging) / 1e6
     if size_mb > cfg["max_public_mb"]:
